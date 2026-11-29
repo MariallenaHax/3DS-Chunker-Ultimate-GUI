@@ -169,17 +169,14 @@ def get_record_unknown0(key: str) -> int:
     return DEFAULT_UNKNOWN0
 
 
-def get_record_unknown2(key: str) -> int:
+def get_record_unknown2(payload_size: int = 0) -> int:
     """Return an observed unknown2 value.
 
     dimension1 has also been observed with value 1, so this is not
     treated as a map-only flag.
     """
 
-    if key.startswith("map_"):
-        return 1
-
-    if key == "dimension1":
+    if payload_size > 0xFFFF:
         return 1
 
     return DEFAULT_UNKNOWN2
@@ -748,7 +745,7 @@ class VDB:
             + RECORD_NAME_OFFSET
             + len(key.encode("utf-8"))
         )
-        unknown2 = get_record_unknown2(key)
+        unknown2 = get_record_unknown2(len(payload))
         struct.pack_into(
             "<H",
             updated_slot,
@@ -966,8 +963,6 @@ class VDB:
 
         if (
             key in ("dimension1")
-            and required_size > page_size
-            and required_size <= 0x20000
         ):
             page_size = 0x20000
 
@@ -1075,7 +1070,7 @@ class VDB:
         name_end = name_start + len(key_bytes)
 
         page_data[name_start:name_end] = key_bytes
-        unknown2 = get_record_unknown2(key)
+        unknown2 = get_record_unknown2(len(payload))
         if unknown2 == 1:
             unknown1 = len(payload) - 65536
         else:
@@ -1383,7 +1378,25 @@ def import_leveldb_records(
 
         try:
             if key in vdb:
-                vdb.put(key, value)
+                if key in ("dimension1"):
+                    entry = vdb.get_entry(key)
+                    current_page_size = vdb._slot_page_sizes[entry.slot]
+
+                    required_size = (
+                        RECORD_NAME_OFFSET
+                        + len(key.encode("utf-8"))
+                        + 4
+                        + len(value)
+                    )
+
+                    if required_size > current_page_size:
+                        vdb.delete(key)
+                        vdb.add(key, value)
+                    else:
+                        vdb.put(key, value)
+                else:
+                    vdb.put(key, value)
+
                 stats.replaced += 1
             else:
                 vdb.add(key, value)
