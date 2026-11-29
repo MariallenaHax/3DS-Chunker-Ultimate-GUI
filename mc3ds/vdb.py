@@ -962,8 +962,21 @@ class VDB:
             + 4
         )
 
-        if page_header_size + len(payload) > page_size:
-            raise VDBError("Record does not fit in selected page size")
+        required_size = page_header_size + len(payload)
+
+        if (
+            key in ("dimension1")
+            and required_size > page_size
+            and required_size <= 0x20000
+        ):
+            page_size = 0x20000
+
+        if required_size > page_size:
+            raise VDBError(
+                f"Record does not fit in selected page size: "
+                f"{key!r}, required=0x{required_size:X}, "
+                f"page_size=0x{page_size:X}"
+            )
 
         empty = self._find_empty_page(page_size)
 
