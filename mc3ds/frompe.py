@@ -1587,6 +1587,8 @@ def convert(
         _status(progress, "Transferring PE world records to MC3DS VDB...")
         try:
             vdb = VDB(output_world / "db" / "vdb")
+            for key in vdb.keys():
+                vdb.delete(key)
             transfer_stats = import_leveldb_records(
                 reader.iter_non_chunk_records(),
                 vdb,

@@ -187,10 +187,16 @@ def get_page_size_for_key(key: str) -> int:
         return 0x20000
 
     if key == "~local_player" or key.startswith("player_"):
-        return 0x2000
+        return 0x8000
 
     if key == "dimension1":
-        return 0x4000
+        return 0x20000
+
+    if key == "dimension0":
+        return 0x20000
+
+    if key == "dimension2":
+        return 0x20000
 
     return 0x1000
 
@@ -645,27 +651,14 @@ class VDB:
 
         return result
 
-    def _build_index(
-        self,
-        entry_blobs: list[bytes],
-    ) -> bytes:
-        header = bytearray(
-            self._index_blob[:INDEX_HEADER_SIZE]
-        )
+    def _build_index(self, entry_blobs: list[bytes]) -> bytes:
+        header = bytearray(self._index_blob[:INDEX_HEADER_SIZE])
 
-        struct.pack_into(
-            "<I",
-            header,
-            0x04,
-            len(entry_blobs),
-        )
+        struct.pack_into("<I", header, 0x04, len(entry_blobs))
+        struct.pack_into("<I", header, 0x10, len(self.pointers))
 
-        # Pointer values are preserved exactly as read.
         pointer_blob = (
-            struct.pack(
-                f"<{len(self.pointers)}I",
-                *self.pointers,
-            )
+            struct.pack(f"<{len(self.pointers)}I", *self.pointers)
             if self.pointers
             else b""
         )
@@ -673,12 +666,7 @@ class VDB:
         entries_blob = b"".join(entry_blobs)
         trailer = self._get_index_trailer()
 
-        return (
-            bytes(header)
-            + pointer_blob
-            + entries_blob
-            + trailer
-        )
+        return bytes(header) + pointer_blob + entries_blob + trailer
 
     def _commit_index(self, new_index: bytes) -> None:
         self._atomic_replace(self.index_path, new_index)
@@ -746,11 +734,19 @@ class VDB:
             + len(key.encode("utf-8"))
         )
         unknown2 = get_record_unknown2(len(payload))
+
+        unknown1 = (
+            len(payload) - 65536
+            if unknown2 == 1
+            else len(payload)
+        )
+
         struct.pack_into(
-            "<H",
+            "<HH",
             updated_slot,
             name_end,
-            len(payload) - 65536 if unknown2 == 1 else len(payload)
+            unknown1,
+            unknown2,
         )
 
         # Clear the old payload and remaining page bytes.
@@ -922,13 +918,6 @@ class VDB:
         *,
         record_type: int | None = None,
     ) -> VDBEntry:
-        """Add a record using an existing empty page.
-
-        New slot creation is deliberately disabled. The meaning of the
-        index pointer array and the eight record parameter bytes must be
-        established before creating new slot files safely.
-        """
-
         if not isinstance(key, str) or not key:
             raise ValueError("key must be a non-empty string")
 
@@ -953,18 +942,8 @@ class VDB:
 
         page_size = get_page_size_for_key(key)
 
-        page_header_size = (
-            RECORD_NAME_OFFSET
-            + len(key_bytes)
-            + 4
-        )
-
+        page_header_size = RECORD_NAME_OFFSET + len(key_bytes) + 4
         required_size = page_header_size + len(payload)
-
-        if (
-            key in ("dimension1")
-        ):
-            page_size = 0x20000
 
         if required_size > page_size:
             raise VDBError(
@@ -975,171 +954,153 @@ class VDB:
 
         empty = self._find_empty_page(page_size)
 
+        created_slot = False
+        new_slot_path = None
+        old_pointers = list(self.pointers)
+
         if empty is None:
-            template_path = None
+            existing_slots = [
+                slot for slot, _ in self._list_slot_paths()
+            ]
 
-            for slot, path in sorted(self._list_slot_paths()):
-                blob = path.read_bytes()
+            new_slot = max(existing_slots, default=-1) + 1
 
-                if len(blob) < SLOT_HEADER_SIZE:
-                    continue
+            if new_slot > 0xFFFF:
+                raise VDBError("VDB slot number exceeds uint16")
 
-                slot_page_size = struct.unpack_from(
-                    "<I", blob, SLOT_PAGE_SIZE_OFFSET
-                )[0]
+            new_slot_path = self.directory / f"slt{new_slot}.vdb"
 
-                if slot_page_size == page_size:
-                    template_path = path
-                    break
+            slot_header = struct.pack(
+                "<HHIIII",
+                1,
+                1,
+                1,
+                SLOT_HEADER_SIZE,
+                page_size,
+                0x100,
+            )
 
-            if template_path is None:
-                raise VDBError(
-                    f"No template slot found for page size 0x{page_size:X}"
-                )
+            slot_blob = slot_header + bytes(page_size)
 
-            new_slot = max(
-                (slot for slot, _ in self._list_slot_paths()),
-                default=-1
-            ) + 1
+            self._atomic_replace(new_slot_path, slot_blob)
 
-            new_path = self.directory / f"slt{new_slot}.vdb"
-            template_data = template_path.read_bytes()
-
-            new_path.write_bytes(template_data)
-
-            self._slot_blobs.pop(new_slot, None)
-            self._slot_page_sizes.pop(new_slot, None)
-            self._slot_data_offsets.pop(new_slot, None)
-            self._slot_page_counts.pop(new_slot, None)
-
-            copied_data = new_path.read_bytes()
-            
-            copied_page_size = struct.unpack_from(
-                "<I", new_path.read_bytes(), SLOT_PAGE_SIZE_OFFSET
-            )[0]
-
-            if copied_page_size != page_size:
-                raise VDBError(
-                    f"Cloned slot has invalid page size: "
-                    f"0x{copied_page_size:X}, expected 0x{page_size:X}"
-                )
+            self.pointers.append(new_slot)
 
             empty = (new_slot, 0)
+            created_slot = True
 
         slot, page = empty
 
-        blob = self._load_slot(slot)
-        data_offset = self._slot_data_offsets[slot]
-
-        page_start = data_offset + page * page_size - 8
-
-        page_data = bytearray(page_size)
-
-        if page == 0:
-            page_data[:8] = blob[page_start:page_start + 8]
-
-        # The eight parameter bytes are retained as zero for a new page.
-        # Their nonzero values in existing records are not yet understood.
-        page_data[0:8] = bytes(8)
-
-        struct.pack_into(
-            "<I",
-            page_data,
-            RECORD_MAGIC_OFFSET,
-            RECORD_MAGIC,
-        )
-
-        page_data[RECORD_NAME_SIZE_OFFSET] = len(key_bytes)
-
-        # The seven-byte list is unknown. Initialize to zero.
-        page_data[
-            RECORD_LIST_OFFSET:
-            RECORD_LIST_OFFSET + RECORD_LIST_SIZE
-        ] = bytes(RECORD_LIST_SIZE)
-
-        unknown0 = get_record_unknown0(key)
-
-        struct.pack_into(
-            "<I",
-            page_data,
-            RECORD_UNKNOWN0_OFFSET,
-            unknown0,
-        )
-
-        name_start = RECORD_NAME_OFFSET
-        name_end = name_start + len(key_bytes)
-
-        page_data[name_start:name_end] = key_bytes
-        unknown2 = get_record_unknown2(len(payload))
-        if unknown2 == 1:
-            unknown1 = len(payload) - 65536
-        else:
-            unknown1 = len(payload)
-        struct.pack_into(
-            "<HH",
-            page_data,
-            name_end,
-            unknown1,
-            unknown2,
-        )
-
-        payload_start = name_end + 4
-
-        page_data[
-            payload_start:payload_start + len(payload)
-        ] = payload
-
-        updated_slot = bytearray(blob)
-
-        write_start = page_start + (8 if page == 0 else 0)
-        write_data = page_data[8:] if page == 0 else page_data
-
-        updated_slot[
-            write_start:write_start + len(write_data)
-        ] = write_data
-
-        new_entry = self._make_index_entry(
-            key,
-            slot,
-            page,
-        )
-
-        raw_entries = self._get_raw_entries()
-        raw_entries.append(new_entry)
-
-        new_index = self._build_index(raw_entries)
-
-        slot_path = self.directory / f"slt{slot}.vdb"
-
-        old_slot = blob
-
-        self._atomic_replace(
-            slot_path,
-            bytes(updated_slot),
-        )
-
         try:
-            self._atomic_replace(
-                self.index_path,
-                new_index,
+            blob = self._load_slot(slot)
+            data_offset = self._slot_data_offsets[slot]
+
+            page_start = data_offset + page * page_size - 8
+
+            page_data = bytearray(page_size)
+
+            if page == 0:
+                page_data[:8] = blob[page_start:page_start + 8]
+
+            struct.pack_into(
+                "<I",
+                page_data,
+                RECORD_MAGIC_OFFSET,
+                RECORD_MAGIC,
             )
-        except OSError:
-            self._atomic_replace(slot_path, old_slot)
+
+            page_data[RECORD_NAME_SIZE_OFFSET] = len(key_bytes)
+
+            page_data[
+                RECORD_LIST_OFFSET:
+                RECORD_LIST_OFFSET + RECORD_LIST_SIZE
+            ] = bytes(RECORD_LIST_SIZE)
+
+            struct.pack_into(
+                "<I",
+                page_data,
+                RECORD_UNKNOWN0_OFFSET,
+                get_record_unknown0(key),
+            )
+
+            name_start = RECORD_NAME_OFFSET
+            name_end = name_start + len(key_bytes)
+
+            page_data[name_start:name_end] = key_bytes
+
+            unknown2 = get_record_unknown2(len(payload))
+            unknown1 = (
+                len(payload) - 65536
+                if unknown2 == 1
+                else len(payload)
+            )
+
+            struct.pack_into(
+                "<HH",
+                page_data,
+                name_end,
+                unknown1,
+                unknown2,
+            )
+
+            payload_start = name_end + 4
+
+            page_data[
+                payload_start:payload_start + len(payload)
+            ] = payload
+
+            updated_slot = bytearray(blob)
+
+            write_start = page_start + (8 if page == 0 else 0)
+            write_data = page_data[8:] if page == 0 else page_data
+
+            updated_slot[
+                write_start:write_start + len(write_data)
+            ] = write_data
+
+            new_entry = self._make_index_entry(
+                key,
+                slot,
+                page,
+            )
+
+            raw_entries = self._get_raw_entries()
+            raw_entries.append(new_entry)
+
+            new_index = self._build_index(raw_entries)
+
+            slot_path = self.directory / f"slt{slot}.vdb"
+            old_slot = blob
+
+            self._atomic_replace(slot_path, bytes(updated_slot))
+
+            try:
+                self._atomic_replace(self.index_path, new_index)
+            except OSError:
+                self._atomic_replace(slot_path, old_slot)
+                raise
+
+            self._slot_blobs[slot] = bytes(updated_slot)
+            self._index_blob = new_index
+            self._parse_index()
+
+            return self._entries[key]
+
+        except Exception:
+            self.pointers = old_pointers
+
+            if created_slot and new_slot_path is not None:
+                self._slot_blobs.pop(slot, None)
+                self._slot_page_sizes.pop(slot, None)
+                self._slot_data_offsets.pop(slot, None)
+                self._slot_page_counts.pop(slot, None)
+
+                try:
+                    new_slot_path.unlink()
+                except FileNotFoundError:
+                    pass
+
             raise
-
-        for old_key, old_entry in self._entries.items():
-            if old_key == key:
-                continue
-
-            if old_entry.slot < 0 or old_entry.page < 0:
-                raise VDBError(
-                    f"Invalid existing entry: {old_key!r}"
-                )
-        self._slot_blobs[slot] = bytes(updated_slot)
-        self._index_blob = new_index
-        self._parse_index()
-
-        return self._entries[key]
 
     # ------------------------------------------------------------------
     # Delete
