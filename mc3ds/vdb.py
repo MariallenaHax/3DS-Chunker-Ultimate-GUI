@@ -1412,11 +1412,15 @@ def import_leveldb_records(
             continue
 
         if re.fullmatch(
-            r"player_[0-9a-fA-F]{8}-"
+            r"player_(?:"
+            r"[0-9a-fA-F]{32}"
+            r"|"
+            r"[0-9a-fA-F]{8}-"
             r"[0-9a-fA-F]{4}-"
             r"[0-9a-fA-F]{4}-"
             r"[0-9a-fA-F]{4}-"
-            r"[0-9a-fA-F]{12}",
+            r"[0-9a-fA-F]{12}"
+            r")",
             key,
         ):
             player_record_count += 1
