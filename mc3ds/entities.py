@@ -453,6 +453,87 @@ def convert_entity(
         if out_items:
             result["Items"] = out_items
 
+    # Villager profession and trading data
+    if (type_id & 0xFF) == 0x0F:
+        result["TradeTier"] = entity.get("CareerLevel")
+
+        profession = entity.get("ProfessionName")
+
+        if profession is None:
+            villager_data = entity.get("VillagerData") or {}
+            profession = villager_data.get("profession")
+
+        profession = str(profession or "").lower().split(":")[-1]
+
+        profession_data = {
+            "farmer":         (0, "farmer"),
+            "fisherman":      (4, "fisherman"),
+            "shepherd":       (4, "shepherd"),
+            "fletcher":       (0, "fletcher"),
+            "librarian":      (1, "librarian"),
+            "cleric":         (2, "cleric"),
+            "priest":         (2, "cleric"),
+            "armorer":        (3, "armorer"),
+            "weaponsmith":    (3, "weaponsmith"),
+            "toolsmith":      (3, "toolsmith"),
+            "butcher":        (4, "butcher"),
+            "leatherworker":  (4, "leatherworker"),
+            "nitwit":         (5, "nitwit"),
+        }
+
+        if profession in profession_data:
+            variant, definition = profession_data[profession]
+
+            result["Variant"] = variant
+            result["definitions"] = [
+                "+minecraft:villager",
+                f"+{definition}",
+            ]
+
+        if item_mapper is not None:
+            offers = entity.get("Offers")
+
+            if isinstance(offers, dict):
+                recipes = []
+
+                for recipe in offers.get("Recipes", []) or []:
+                    if not isinstance(recipe, dict):
+                        continue
+
+                    converted_recipe = {}
+
+                    for source_key, target_key in (
+                        ("buy", "buyA"),
+                        ("buyB", "buyB"),
+                        ("sell", "sell"),
+                    ):
+                        item = recipe.get(source_key)
+
+                        if isinstance(item, dict):
+                            converted_item = item_mapper.convert_stack(item)
+
+                            if converted_item:
+                                converted_recipe[target_key] = converted_item
+
+                    for field in (
+                        "uses",
+                        "maxUses",
+                        "rewardExp",
+                        "priceMultiplier",
+                        "specialPrice",
+                        "demand",
+                    ):
+                        if field in recipe:
+                            converted_recipe[field] = recipe[field]
+
+                    if "buyA" in converted_recipe and "sell" in converted_recipe:
+                        recipes.append(converted_recipe)
+
+                if recipes:
+                    result["Offers"] = {
+                        "Recipes": recipes,
+                    }
+
     # Armor on mobs
     if item_mapper is not None and "ArmorItems" in entity:
         armor = []

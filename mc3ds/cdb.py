@@ -300,6 +300,8 @@ _FORCE_INT = frozenset(
         "EntityId",
         "SuccessCount",
         "LPCommandMode",
+        "Variant",
+        "TradeTier",
         "map_name_index"
     }
 )
