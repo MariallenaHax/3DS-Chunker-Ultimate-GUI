@@ -466,19 +466,12 @@ def convert_entity(
         profession = str(profession or "").lower().split(":")[-1]
 
         profession_data = {
-            "farmer":         (0, "farmer"),
-            "fisherman":      (4, "fisherman"),
-            "shepherd":       (4, "shepherd"),
-            "fletcher":       (0, "fletcher"),
-            "librarian":      (1, "librarian"),
-            "cleric":         (2, "cleric"),
-            "priest":         (2, "cleric"),
-            "armorer":        (3, "armorer"),
-            "weaponsmith":    (3, "weaponsmith"),
-            "toolsmith":      (3, "toolsmith"),
-            "butcher":        (4, "butcher"),
-            "leatherworker":  (4, "leatherworker"),
-            "nitwit":         (5, "nitwit"),
+            "farmer":        (0, "farmer"),
+            "librarian":     (1, "librarian"),
+            "priest":        (2, "cleric"),
+            "smith":         (3, "smith"),
+            "butcher":       (4, "butcher"),
+            "nitwit":        (5, "nitwit"),
         }
 
         if profession in profession_data:
@@ -489,6 +482,58 @@ def convert_entity(
                 "+minecraft:villager",
                 f"+{definition}",
             ]
+
+        career = entity.get("Career")
+
+        try:
+            career = int(career) if career is not None else None
+        except (TypeError, ValueError):
+            career = None
+
+        if profession == "butcher" and career is not None:
+            careers = {
+                1: "butcher",
+                2: "leatherworker",
+            }
+
+            definition = careers.get(int(career))
+
+            if definition:
+                result["definitions"] = [
+                    "+minecraft:villager",
+                    f"+{definition}",
+                ]
+
+        if profession == "farmer" and career is not None:
+            careers = {
+                1: "farmer",
+                2: "fisherman",
+                3: "shepherd",
+                4: "fletcher",
+            }
+
+            definition = careers.get(int(career))
+
+            if definition:
+                result["definitions"] = [
+                    "+minecraft:villager",
+                    f"+{definition}",
+                ]
+
+        if profession == "smith" and career is not None:
+            careers = {
+                1: "armorer",
+                2: "weaponsmith",
+                3: "toolsmith",
+            }
+
+            definition = careers.get(int(career))
+
+            if definition:
+                result["definitions"] = [
+                    "+minecraft:villager",
+                    f"+{definition}",
+                ]
 
         if item_mapper is not None:
             offers = entity.get("Offers")
